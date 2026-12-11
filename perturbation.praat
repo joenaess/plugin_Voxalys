@@ -41,22 +41,23 @@ report$ = Voice report: 0, 0, f0_floor, f0_ceiling, 1.3, 1.6, 0.03, 0.45
 f0_mean = extractNumber(report$, "Mean pitch: ")
 f0_med = extractNumber(report$, "Median pitch: ")
 f0_sd = extractNumber(report$, "Standard deviation: ")
-unvoiced_pct = extractNumber(report$, "Fraction of locally unvoiced frames: ")
+# Praat's extractNumber() parses '%' as a proportion (/ 100); scale to percent
+unvoiced_pct = extractNumber(report$, "Fraction of locally unvoiced frames: ") * 100
 n_breaks = extractNumber(report$, "Number of voice breaks: ")
-breaks_pct = extractNumber(report$, "Degree of voice breaks: ")
+breaks_pct = extractNumber(report$, "Degree of voice breaks: ") * 100
 
-jit_loc = extractNumber(report$, "Jitter (local): ")
+jit_loc = extractNumber(report$, "Jitter (local): ") * 100
 jit_abs = extractNumber(report$, "Jitter (local, absolute): ") * 1e6
-jit_rap = extractNumber(report$, "Jitter (rap): ")
-jit_ppq5 = extractNumber(report$, "Jitter (ppq5): ")
-jit_ddp = extractNumber(report$, "Jitter (ddp): ")
+jit_rap = extractNumber(report$, "Jitter (rap): ") * 100
+jit_ppq5 = extractNumber(report$, "Jitter (ppq5): ") * 100
+jit_ddp = extractNumber(report$, "Jitter (ddp): ") * 100
 
-shim_loc = extractNumber(report$, "Shimmer (local): ")
+shim_loc = extractNumber(report$, "Shimmer (local): ") * 100
 shim_db = extractNumber(report$, "Shimmer (local, dB): ")
-shim_apq3 = extractNumber(report$, "Shimmer (apq3): ")
-shim_apq5 = extractNumber(report$, "Shimmer (apq5): ")
-shim_apq11 = extractNumber(report$, "Shimmer (apq11): ")
-shim_dda = extractNumber(report$, "Shimmer (dda): ")
+shim_apq3 = extractNumber(report$, "Shimmer (apq3): ") * 100
+shim_apq5 = extractNumber(report$, "Shimmer (apq5): ") * 100
+shim_apq11 = extractNumber(report$, "Shimmer (apq11): ") * 100
+shim_dda = extractNumber(report$, "Shimmer (dda): ") * 100
 
 Erase all
 Select outer viewport: 0, 6.5, 0, 3.5
