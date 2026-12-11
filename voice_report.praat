@@ -47,9 +47,10 @@ if include_perturbation = 1
     f0_mean = extractNumber(rep$, "Mean pitch: ")
     f0_med = extractNumber(rep$, "Median pitch: ")
     f0_sd = extractNumber(rep$, "Standard deviation: ")
-    jit_loc = extractNumber(rep$, "Jitter (local): ")
-    shim_loc = extractNumber(rep$, "Shimmer (local): ")
-    breaks_pct = extractNumber(rep$, "Degree of voice breaks: ")
+    # Praat's extractNumber() parses '%' as a proportion (/ 100); scale to percent
+    jit_loc = extractNumber(rep$, "Jitter (local): ") * 100
+    shim_loc = extractNumber(rep$, "Shimmer (local): ") * 100
+    breaks_pct = extractNumber(rep$, "Degree of voice breaks: ") * 100
 
     jit_cls$ = "ok"
     jit_note$ = "Within normal range (<= 1.040%)"

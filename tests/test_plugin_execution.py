@@ -3,6 +3,7 @@
 """Execution tests for plugin_Voxalys scripts using headless Praat."""
 
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -13,6 +14,19 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _write_wav(path: Path, samples: list[float], sr: int) -> None:
+    """Normalize samples to 70% full scale and write a 16-bit mono WAV file."""
+    max_amp = max(abs(s) for s in samples) or 1.0
+    scale = (32767.0 * 0.7) / max_amp
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        raw_data = struct.pack(f"<{len(samples)}h", *[int(s * scale) for s in samples])
+        wf.writeframes(raw_data)
 
 
 def synthesize_clean_vowel(path: Path, duration: float = 1.5, f0: float = 150.0, sr: int = 44100):
@@ -29,15 +43,7 @@ def synthesize_clean_vowel(path: Path, duration: float = 1.5, f0: float = 150.0,
             val += amp * math.sin(2.0 * math.pi * h * f0 * t)
         samples.append(val)
 
-    max_amp = max(abs(s) for s in samples) or 1.0
-    scale = (32767.0 * 0.7) / max_amp
-
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        raw_data = struct.pack(f"<{len(samples)}h", *[int(s * scale) for s in samples])
-        wf.writeframes(raw_data)
+    _write_wav(path, samples, sr)
 
 
 def synthesize_pathological_voice(
@@ -73,15 +79,75 @@ def synthesize_pathological_voice(
         current_time += period_samples / sr
         cycle_idx += 1
 
-    max_amp = max(abs(s) for s in samples) or 1.0
-    scale = (32767.0 * 0.7) / max_amp
+    _write_wav(path, samples, sr)
 
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        raw_data = struct.pack(f"<{len(samples)}h", *[int(s * scale) for s in samples])
-        wf.writeframes(raw_data)
+
+def synthesize_voice_with_breaks(
+    path: Path, duration: float = 1.5, f0: float = 150.0, sr: int = 44100
+):
+    """Generate a harmonic vowel with a 0.45 s silent gap to produce unvoiced frames and breaks."""
+    n_samples = int(duration * sr)
+    gap_start = int(0.5 * sr)
+    gap_end = int(0.95 * sr)
+    samples = []
+
+    for n in range(n_samples):
+        if gap_start <= n < gap_end:
+            samples.append(0.0)
+            continue
+        t = n / sr
+        val = sum((1.0 / h) * math.sin(2.0 * math.pi * h * f0 * t) for h in range(1, 13))
+        samples.append(val)
+
+    _write_wav(path, samples, sr)
+
+
+def _extract_praat_voice_report(praat_bin, cwd: Path, wav_name: str) -> dict[str, float]:
+    """Run Praat's built-in Voice report directly and parse percentage values for comparison."""
+    res = run_praat_script(
+        praat_bin,
+        cwd,
+        f"""
+sound = Read from file: "{wav_name}"
+pitch = To Pitch (cc): 0, 75, 15, "no", 0.03, 0.45, 0.01, 0.35, 0.14, 500
+selectObject: sound, pitch
+pp = To PointProcess (cc)
+selectObject: sound, pitch, pp
+vr$ = Voice report: 0, 0, 75, 500, 1.3, 1.6, 0.03, 0.45
+writeInfoLine: vr$
+""",
+    )
+    assert res.returncode == 0, f"Praat error: {res.stderr}"
+    vr = res.stdout
+    labels = [
+        "Fraction of locally unvoiced frames",
+        "Degree of voice breaks",
+        "Jitter (local)",
+        "Jitter (rap)",
+        "Jitter (ppq5)",
+        "Jitter (ddp)",
+        "Shimmer (local)",
+        "Shimmer (apq3)",
+        "Shimmer (apq5)",
+        "Shimmer (apq11)",
+        "Shimmer (dda)",
+    ]
+    parsed = {}
+    for label in labels:
+        m = re.search(rf"{re.escape(label)}:\s+([0-9.]+)%?", vr)
+        assert m, f"Could not find {label} in Voice report:\n{vr}"
+        parsed[label] = float(m.group(1))
+    return parsed
+
+
+def _parse_perturbation_line(output: str, label: str) -> tuple[float, str]:
+    """Extract numeric percentage and full line for a given metric from perturbation.praat."""
+    for line in output.splitlines():
+        if line.startswith(f"{label}:"):
+            m = re.search(r":\s+([0-9.]+)\s+%", line)
+            assert m, f"Missing percentage value on line: {line}"
+            return float(m.group(1)), line
+    raise AssertionError(f"Metric {label!r} not found in output:\n{output}")
 
 
 @pytest.fixture
@@ -230,12 +296,53 @@ runScript: "perturbation.praat", 75, 500, "{method}", "Save TXT report", "TestCl
     assert res.returncode == 0, f"Praat error: {res.stderr}"
     output = res.stdout
 
-    # Verify ABOVE THRESHOLD flags
-    assert "ABOVE THRESHOLD" in output
+    expected = _extract_praat_voice_report(praat_executable, cwd, patho_wav.name)
+
+    metric_map = [
+        ("Jitter (local)", "Jitter (local)", True),
+        ("Jitter (RAP)", "Jitter (rap)", True),
+        ("Jitter (PPQ5)", "Jitter (ppq5)", True),
+        ("Jitter (DDP)", "Jitter (ddp)", False),
+        ("Shimmer (local)", "Shimmer (local)", True),
+        ("Shimmer (APQ3)", "Shimmer (apq3)", True),
+        ("Shimmer (APQ5)", "Shimmer (apq5)", False),
+        ("Shimmer (APQ11)", "Shimmer (apq11)", False),
+        ("Shimmer (DDA)", "Shimmer (dda)", False),
+    ]
+    for out_label, vr_label, expect_flagged in metric_map:
+        val, line = _parse_perturbation_line(output, out_label)
+        assert val == pytest.approx(expected[vr_label], abs=0.002), (
+            f"{out_label} mismatch: got {val}%, expected {expected[vr_label]}%"
+        )
+        if expect_flagged:
+            assert "ABOVE THRESHOLD" in line, f"Expected ABOVE THRESHOLD flag on: {line}"
 
     client_dir = cwd / "clients" / "TestClient" / "Rapporter"
     txt_path = client_dir / f"{patho_wav.stem}_perturbation.txt"
     assert txt_path.exists(), "Perturbation TXT report was not generated"
+
+
+def test_perturbation_voice_breaks_percentage(praat_executable, test_env):
+    cwd, _, _ = test_env
+    breaks_wav = cwd / "voice_breaks.wav"
+    synthesize_voice_with_breaks(breaks_wav)
+
+    method = "Cross-correlation (cc - recommended for perturbation)"
+    script = f"""
+sound = Read from file: "{breaks_wav.name}"
+runScript: "perturbation.praat", 75, 500, "{method}", "Info window + Picture", "TestClient"
+"""
+    res = run_praat_script(praat_executable, cwd, script)
+    assert res.returncode == 0, f"Praat error: {res.stderr}"
+
+    expected = _extract_praat_voice_report(praat_executable, cwd, breaks_wav.name)
+    unvoiced_val, _ = _parse_perturbation_line(res.stdout, "Locally unvoiced frames")
+    breaks_val, _ = _parse_perturbation_line(res.stdout, "Degree of voice breaks")
+
+    assert unvoiced_val >= 20.0
+    assert breaks_val >= 20.0
+    assert unvoiced_val == pytest.approx(expected["Fraction of locally unvoiced frames"], abs=0.02)
+    assert breaks_val == pytest.approx(expected["Degree of voice breaks"], abs=0.02)
 
 
 def test_complete_voice_report(praat_executable, test_env):
@@ -252,7 +359,54 @@ runScript: "voice_report.praat", "TestClient", 75, 500, 1, 1, 1, 1, 1
     assert report_html.exists(), "Complete voice report HTML was not generated"
     html_content = report_html.read_text(encoding="utf-8")
     assert "<h1>Voxalys Voice Report</h1>" in html_content
+    assert "Within normal range" in html_content
     assert "F0 Intonation Analysis" in html_content
     assert "F0 Histogram" in html_content
     assert "Phonetogram" in html_content
     assert "Long-Term Average Spectrum (LTAS)" in html_content
+
+
+def test_complete_voice_report_pathological_and_breaks(praat_executable, test_env):
+    cwd, _, patho_wav = test_env
+    breaks_wav = cwd / "voice_breaks.wav"
+    synthesize_voice_with_breaks(breaks_wav)
+
+    patho_script = f"""
+sound = Read from file: "{patho_wav.name}"
+runScript: "voice_report.praat", "TestClient", 75, 500, 0, 0, 0, 0, 1
+"""
+    res = run_praat_script(praat_executable, cwd, patho_script)
+    assert res.returncode == 0, f"Praat error: {res.stderr}"
+
+    expected_patho = _extract_praat_voice_report(praat_executable, cwd, patho_wav.name)
+    html_patho = (
+        cwd / "clients" / "TestClient" / "Rapporter" / f"{patho_wav.stem}_voice_report.html"
+    )
+    content_patho = html_patho.read_text(encoding="utf-8")
+    assert content_patho.count("Exceeds pathology threshold") == 2
+
+    jit_m = re.search(r"Jitter \(local\)</td><td>([0-9.]+) %</td>", content_patho)
+    shim_m = re.search(r"Shimmer \(local\)</td><td>([0-9.]+) %</td>", content_patho)
+    assert jit_m and shim_m
+    assert float(jit_m.group(1)) == pytest.approx(expected_patho["Jitter (local)"], abs=0.002)
+    assert float(shim_m.group(1)) == pytest.approx(expected_patho["Shimmer (local)"], abs=0.002)
+
+    breaks_script = f"""
+sound = Read from file: "{breaks_wav.name}"
+runScript: "voice_report.praat", "TestClient", 75, 500, 0, 0, 0, 0, 1
+"""
+    res_breaks = run_praat_script(praat_executable, cwd, breaks_script)
+    assert res_breaks.returncode == 0, f"Praat error: {res_breaks.stderr}"
+
+    expected_breaks = _extract_praat_voice_report(praat_executable, cwd, breaks_wav.name)
+    html_breaks = (
+        cwd / "clients" / "TestClient" / "Rapporter" / f"{breaks_wav.stem}_voice_report.html"
+    )
+    breaks_m = re.search(
+        r"Degree of voice breaks</td><td>([0-9.]+) %</td>",
+        html_breaks.read_text(encoding="utf-8"),
+    )
+    assert breaks_m
+    assert float(breaks_m.group(1)) == pytest.approx(
+        expected_breaks["Degree of voice breaks"], abs=0.02
+    )
